@@ -1,0 +1,41 @@
+name: Dividend dashboard Shenwan close
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/dividend-shenwan.yml
+      - dividend-dashboard/shenwan/collect.py
+  workflow_dispatch:
+    inputs:
+      market_date:
+        description: Optional trade date for the verification run (YYYY-MM-DD)
+        type: string
+      write_to_site:
+        description: Archive verified values in Sites
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  id-token: write
+concurrency:
+  group: dividend-shenwan
+  cancel-in-progress: false
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Collect authenticated issuer data
+        env:
+          TRADE_DATE: ${{ inputs.market_date }}
+          WRITE_TO_SITE: ${{ inputs.write_to_site }}
+        run: |
+          args=()
+          if [[ -n "$TRADE_DATE" ]]; then args+=(--date "$TRADE_DATE"); fi
+          if [[ "$WRITE_TO_SITE" == true ]]; then args+=(--write); fi
+          python3 dividend-dashboard/shenwan/collect.py "${args[@]}"
+
