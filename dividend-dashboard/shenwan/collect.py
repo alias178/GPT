@@ -46,7 +46,12 @@ def read(request, context=None, authenticated=False):
 def source_json(url, query, context=None):
     req = Request(url + "?" + urlencode(query), headers={
         "User-Agent": "Mozilla/5.0", "Referer": PAGE, "Accept": "application/json"})
-    payload = json.loads(read(req, context))
+    try:
+        payload = json.loads(read(req, context))
+    except (URLError, TimeoutError) as error:
+        label = query.get("swindexcode") or query.get("indexCode")
+        status = f"HTTP {error.code}" if isinstance(error, HTTPError) else type(error).__name__
+        raise ValueError(f"{url} ({label}): {status} after retries.") from None
     if payload.get("code") != "200":
         raise ValueError("The publisher rejected the request.")
     return payload["data"]
@@ -77,6 +82,9 @@ def fetch_sector(code, days, context):
     if report["count"] != len(report["results"]):
         raise ValueError(f"Incomplete report for {code}.")
     closes = {r["bargaindate"][:10]: r for r in report["results"] if r["swindexcode"] == code}
+    if not set(days).intersection(closes):
+        print(f"{code}: no Shenwan valuation report for {', '.join(days)}.", flush=True)
+        return []
     trend = source_json(API + "index_publish/trend/", dict(swindexcode=code, period="DAY"), context)
     market = {r["bargaindate"][:10]: r for r in trend if r["swindexcode"] == code}
     result = []
@@ -138,12 +146,14 @@ def main():
             raise ValueError("No confirmed session for the requested date.")
         print("The publisher returned no sessions in the selected window.")
         return
+    print("Trading days verified by CSI: " + ", ".join(days), flush=True)
     cert = read(Request(CERT_URL))
     if sha256(cert).hexdigest() != CERT_SHA:
         raise ValueError("The intermediate certificate fingerprint did not match.")
     context = ssl.create_default_context(cadata=ssl.DER_cert_to_PEM_cert(cert))
     # Preserve the system root certificates as well as the publisher's intermediate.
     context.load_default_certs()
+    print("DigiCert intermediate verified. Checking Shenwan issuer records.", flush=True)
     with ThreadPoolExecutor(max_workers=4) as pool:
         batches = pool.map(lambda code: fetch_sector(code, days, context), CODES)
         rows = [row for batch in batches for row in batch]
