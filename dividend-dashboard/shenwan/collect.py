@@ -82,7 +82,8 @@ def fetch_sector(code, days, context):
     result = []
     for day in days:
         if day not in closes or day not in market:
-            raise ValueError(f"{day}: {code} close or valuation has not been published.")
+            print(f"{day}: {code} close or valuation has not been published.")
+            continue
         r, m = closes[day], market[day]
         close = float(r["closeindex"])
         if close != round(float(m["closeindex"]), 2):
@@ -146,9 +147,16 @@ def main():
     with ThreadPoolExecutor(max_workers=4) as pool:
         batches = pool.map(lambda code: fetch_sector(code, days, context), CODES)
         rows = [row for batch in batches for row in batch]
-    print(f"Publisher verified {len(days)} sessions through {days[-1]}, {len(rows)} observations (8 industries × 4 fields).")
-    if args.write:
-        write_rows(rows, days)
+    complete = [day for day in days if sum(row["date"] == day for row in rows) == len(CODES) * 4]
+    if complete:
+        rows = [row for row in rows if row["date"] in complete]
+        print(f"Publisher verified {len(complete)} sessions through {complete[-1]}, "
+              f"{len(rows)} observations (8 industries × 4 fields).", flush=True)
+        if args.write:
+            write_rows(rows, complete)
+    missing = sorted(set(days) - set(complete))
+    if missing:
+        raise ValueError("Incomplete Shenwan sessions; retry on the next run: " + ", ".join(missing))
 
 
 if __name__ == "__main__":
