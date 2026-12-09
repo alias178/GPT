@@ -16,8 +16,7 @@ on:
         default: false
 
 permissions:
-  contents: read
-  id-token: write
+  contents: write
 concurrency:
   group: dividend-shenwan
   cancel-in-progress: false
@@ -27,15 +26,24 @@ jobs:
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
       - name: Collect authenticated issuer data
         env:
           TRADE_DATE: ${{ inputs.market_date || (github.event_name == 'push' && '2026-12-07') || '' }}
           WRITE_TO_SITE: ${{ github.event_name == 'push' || inputs.write_to_site }}
         run: |
+          export SHENWAN_OUTPUT="$RUNNER_TEMP/shenwan.json"
           args=()
           if [[ -n "$TRADE_DATE" ]]; then args+=(--date "$TRADE_DATE"); fi
-          if [[ "$WRITE_TO_SITE" == true ]]; then args+=(--write); fi
-          python3 dividend-dashboard/shenwan/collect.py "${args[@]}"
+          if [[ "$WRITE_TO_SITE" == true ]]; then args+=(--output "$SHENWAN_OUTPUT"); fi
+          code=0
+          python3 dividend-dashboard/shenwan/collect.py "${args[@]}" || code=$?
+          if [[ -s "$SHENWAN_OUTPUT" ]]; then
+            cp "$SHENWAN_OUTPUT" dividend-dashboard/shenwan/latest.json
+            git add dividend-dashboard/shenwan/latest.json
+            if ! git diff --cached --quiet; then
+              git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -m "Update verified Shenwan closes"
+              git push origin HEAD:main
+            fi
+          fi
+          exit "$code"
 

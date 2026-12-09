@@ -5,12 +5,12 @@ from datetime import date, datetime, time, timedelta, timezone
 from hashlib import sha256
 import json
 import math
-import os
+from pathlib import Path
 import ssl
 from time import sleep
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
-from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
+from urllib.request import Request, urlopen
 
 
 API = "https://www.swsresearch.com/institute-sw/api/"
@@ -18,27 +18,18 @@ PAGE = "https://www.swsresearch.com/institute_sw/allIndex/analysisIndex"
 CERT_URL = "https://cacerts.digicert.com/GeoTrustG2TLSCNRSA4096SHA2562022CA1.crt"
 CERT_SHA = "05dc9edc0fddfa975a1432ef806ec780078b5362ad45af76db15c907630db25d"
 CSI = "https://www.csindex.com.cn/csindex-home/perf/index-perf"
-SITE = "https://dividend-strategy-dashboard.my-fund-4877.chatgpt.site"
-WRITE_URL = SITE + "/ingest-shenwan"
 CODES = ("801780", "801950", "801960", "801030", "801160", "801170", "801120", "801110")
 CHINA = timezone(timedelta(hours=8))
 
 
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
-def read(request, context=None, authenticated=False):
+def read(request, context=None):
     for attempt in range(3):
         try:
-            opened = (build_opener(NoRedirect()).open(request, timeout=35)
-                      if authenticated else urlopen(request, context=context, timeout=25))
-            with opened as response:
+            with urlopen(request, context=context, timeout=25) as response:
                 return response.read()
         except (URLError, TimeoutError) as error:
             if attempt == 2 or (isinstance(error, HTTPError) and
-                                error.code not in {409, 429, 500, 502, 503, 504, 508, 530}):
+                                error.code not in {429, 500, 502, 503, 504, 508, 530}):
                 raise
             sleep(2 ** attempt)
 
@@ -104,41 +95,10 @@ def fetch_sector(code, days, context):
     return result
 
 
-def site_token():
-    url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
-    separator = "&" if "?" in url else "?"
-    headers = {"Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]}
-    request = Request(url + separator + urlencode({"audience": WRITE_URL}), headers=headers)
-    return json.loads(read(request, authenticated=True))["value"]
-
-
-def write_rows(rows, days):
-    request = Request(WRITE_URL, data=json.dumps(rows).encode(),
-                      headers={"Content-Type": "application/json", "Authorization": "Bearer " + site_token()},
-                      method="POST")
-    result = json.loads(read(request, authenticated=True))
-    if result.get("acceptedDates") != days:
-        raise ValueError("The dashboard did not confirm all requested market dates.")
-    archive = json.loads(read(Request(SITE + "/public-observations.json",
-                                      headers={"Cache-Control": "no-cache"})))
-    wanted = {(r["date"], r["code"], r["field"]): r["value"] for r in rows}
-    actual = {(r["date"], r["code"], r["field"]): r["value"] for r in archive if r["source"] == "SW"}
-    if any(actual.get(key) != value for key, value in wanted.items()):
-        raise ValueError("Stored observations did not match the submitted batch.")
-    dashboard = json.loads(read(Request(SITE + "/data.json", headers={"Cache-Control": "no-cache"})))
-    last = days[-1]
-    index = dashboard["dates"].index(last)
-    for asset in (a for a in dashboard["assets"] if a["group"] == "sector"):
-        code = asset["code"]
-        if any(wanted[last, code, field] != asset["publicValuations"][field][index] for field in ("pe", "pb")):
-            raise ValueError(f"Dashboard valuations were not updated: {code}")
-    print(f"Site write and dashboard readback verified. Added {result['added']} observations.")
-
-
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--date", type=date.fromisoformat)
-    parser.add_argument("--write", action="store_true")
+    parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     days = confirm_days(*date_limits(args.date))
     if not days:
@@ -158,12 +118,14 @@ def main():
         batches = pool.map(lambda code: fetch_sector(code, days, context), CODES)
         rows = [row for batch in batches for row in batch]
     complete = [day for day in days if sum(row["date"] == day for row in rows) == len(CODES) * 4]
+    if not complete and args.output:
+        raise ValueError("No complete Shenwan sessions available for publication.")
     if complete:
         rows = [row for row in rows if row["date"] in complete]
         print(f"Publisher verified {len(complete)} sessions through {complete[-1]}, "
               f"{len(rows)} observations (8 industries × 4 fields).", flush=True)
-        if args.write:
-            write_rows(rows, complete)
+        if args.output:
+            args.output.write_text(json.dumps(rows, separators=(",", ":")) + "\n", encoding="utf-8")
     missing = sorted(set(days) - set(complete))
     if missing:
         raise ValueError("Incomplete Shenwan sessions; retry on the next run: " + ", ".join(missing))
@@ -173,9 +135,9 @@ if __name__ == "__main__":
     try:
         main()
     except (HTTPError, URLError, TimeoutError, ValueError, KeyError) as error:
-        # Never print authenticated request URLs, headers, or response bodies.
+        # Report the HTTP status without response bodies.
         if isinstance(error, HTTPError):
-            print(f"Publisher or dashboard returned HTTP {error.code}.")
+            print(f"Publisher returned HTTP {error.code}.")
         elif isinstance(error, (URLError, TimeoutError)):
             print(f"Network request failed: {type(error).__name__}.")
         else:
