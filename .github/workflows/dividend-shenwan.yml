@@ -31,8 +31,8 @@ jobs:
           persist-credentials: false
       - name: Collect authenticated issuer data
         env:
-          TRADE_DATE: ${{ inputs.market_date }}
-          WRITE_TO_SITE: ${{ inputs.write_to_site }}
+          TRADE_DATE: ${{ inputs.market_date || (github.event_name == 'push' && '2026-12-07') || '' }}
+          WRITE_TO_SITE: ${{ github.event_name == 'push' || inputs.write_to_site }}
         run: |
           args=()
           if [[ -n "$TRADE_DATE" ]]; then args+=(--date "$TRADE_DATE"); fi
