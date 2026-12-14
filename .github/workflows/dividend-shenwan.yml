@@ -5,13 +5,16 @@ on:
     paths:
       - .github/workflows/dividend-shenwan.yml
       - dividend-dashboard/shenwan/collect.py
+  schedule:
+    - cron: '50 11 * * 1-5'
+    - cron: '40 12 * * 1-5'
   workflow_dispatch:
     inputs:
       market_date:
         description: Optional trade date for the verification run (YYYY-MM-DD)
         type: string
       write_to_site:
-        description: Archive verified values in Sites
+        description: Publish verified values for Sites to import
         type: boolean
         default: false
 
@@ -28,8 +31,8 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - name: Collect authenticated issuer data
         env:
-          TRADE_DATE: ${{ inputs.market_date || (github.event_name == 'push' && '2026-12-07') || '' }}
-          WRITE_TO_SITE: ${{ github.event_name == 'push' || inputs.write_to_site }}
+          TRADE_DATE: ${{ inputs.market_date || '' }}
+          WRITE_TO_SITE: ${{ github.event_name != 'workflow_dispatch' || inputs.write_to_site }}
         run: |
           export SHENWAN_OUTPUT="$RUNNER_TEMP/shenwan.json"
           args=()
